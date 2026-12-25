@@ -1,0 +1,120 @@
+version: "2"
+
+run:
+  timeout: 10m
+  go: "1.25"
+
+linters:
+  default: none
+  enable:
+    - errcheck
+    - ineffassign
+    - staticcheck
+    - govet
+    - unused
+    - nilnil
+    - gosec
+    - revive
+    - gocyclo
+    - gocognit
+    - nestif
+    - misspell
+    - dupl
+    - goconst
+    - unconvert
+    - nakedret
+    - predeclared
+    - depguard
+    - funcorder
+
+  settings:
+    gocyclo:
+      min-complexity: 20
+    gocognit:
+      min-complexity: 40
+    nestif:
+      min-complexity: 8
+    dupl:
+      threshold: 200
+    goconst:
+      min-len: 4
+      min-occurrences: 6
+      ignore-tests: true
+    revive:
+      rules:
+        - name: blank-imports
+        - name: context-as-argument
+        - name: context-keys-type
+        - name: dot-imports
+        - name: error-naming
+        - name: error-strings
+        - name: error-return
+        - name: errorf
+        - name: exported
+        - name: increment-decrement
+        - name: indent-error-flow
+        - name: range
+        - name: receiver-naming
+        - name: redefines-builtin-id
+        - name: superfluous-else
+        - name: time-naming
+        - name: unexported-return
+        - name: unreachable-code
+        - name: unused-parameter
+        - name: unused-receiver
+        - name: var-declaration
+        - name: var-naming
+        - name: package-naming
+    staticcheck:
+      checks: ["all", "-QF*"]
+    depguard:
+      rules:
+        foundation-ephemeral:
+          files:
+            - "**/ephemeral/*.go"
+            - "!**/*_test.go"
+          list-mode: strict
+          allow:
+            - $gostd
+        foundation-keepalive:
+          files:
+            - "**/keepalive/*.go"
+            - "!**/lease/keepalive/*.go"
+            - "!**/*_test.go"
+          list-mode: lax
+          deny:
+            - pkg: github.com/AloneAtWar/oh-my-lease/
+              desc: "keepalive 不得依赖仓库内其他包"
+        foundation-lease:
+          files:
+            - "**/lease/*.go"
+            - "!**/*_test.go"
+          list-mode: strict
+          allow:
+            - $gostd
+            - github.com/go-kratos/kratos/v3
+    funcorder:
+      constructor: true
+      struct-method: true
+      function: true
+      alphabetical: false
+  exclusions:
+    warn-unused: true
+    presets:
+      - std-error-handling
+    rules:
+      - linters: [gosec]
+        path: _test\.go
+        text: "G(304|115|602):"
+      - linters: [gocyclo, gocognit, nestif]
+        path: _test\.go
+      - linters: [revive]
+        path: _test\.go
+        text: "(unused-receiver|unused-parameter|exported):"
+      - linters: [funcorder]
+        path: "lease/server_test\\.go"
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
+  new: false
