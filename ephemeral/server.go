@@ -25,6 +25,9 @@ type Server interface {
 //     并等 Start 彻底退出后返回 errors.Join(startErr, stopErr)。两个错误都原样保留，
 //     不做分类或吞并。
 //
+// 先后以 RunServer 观测到 Start 退出那一刻的 ctx 状态判定：取消与 Start 响应取消后返回
+// 相邻发生、同时可见时一律按取消处理，Start 已经返回也不会跳过 Stop。
+//
 // Stop 在 stopTimeout 到期之后才返回非 nil 错误时，stopErr 还会包含 ErrStopTimeout，
 // 清理超时因此不会被调用方当作单纯的取消。哨兵只反映清理预算是否到期：Stop 在预算内
 // 返回的 context 错误原样透传，不带 ErrStopTimeout。
@@ -62,10 +65,16 @@ func RunServer(ctx context.Context, srv Server, stopTimeout time.Duration) error
 	select {
 	case <-ctx.Done():
 	case <-startDone:
-		if panicked {
-			panic(panicValue)
+		// Start 先一步退出不等于自行退出：取消与 Start 响应取消后返回可以都发生在进入这个
+		// select 之前，两个 channel 同时就绪时 select 伪随机地选分支。只有此刻 ctx 仍然有效
+		// 才是「Start 自行返回」；ctx 已取消就继续走下面的 Stop（Server 契约允许在 Start
+		// 已返回之后调用 Stop）。
+		if ctx.Err() == nil {
+			if panicked {
+				panic(panicValue)
+			}
+			return startErr
 		}
-		return startErr
 	}
 
 	stopCtx, cancel := context.WithTimeout(context.Background(), stopTimeout)

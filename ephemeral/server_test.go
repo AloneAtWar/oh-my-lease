@@ -244,6 +244,87 @@ func TestRunServerStopsWhenStartCancelsContextOnItsWayOut(t *testing.T) {
 	})
 }
 
+// gatedContext 把「Start 先于 RunServer 的 select 退出」固定下来：select 在阻塞前先求值 ctx.Done()，
+// 这发生在启动 Start 的 goroutine 之后，包装层在 Done 被调用时执行 onDone 并睡去。气泡只在这个
+// goroutine 睡着之后才推进时间，醒来时 Start 一定已经返回，startDone 已经关闭。
+type gatedContext struct {
+	context.Context
+	onDone func()
+	delay  time.Duration
+}
+
+func (c *gatedContext) Done() <-chan struct{} {
+	if c.onDone != nil {
+		c.onDone()
+	}
+	time.Sleep(c.delay)
+	return c.Context.Done()
+}
+
+// TestRunServerDecidesByContextStateWhenStartExitsBeforeTheSelect 是漏调 Stop 的回归测试。缺陷只在
+// ctx 取消与 Start 退出都先于 RunServer 进入 select、两个 channel 同时就绪时暴露：select 只在进入
+// 时对同时就绪的分支做一次伪随机选择，已经阻塞的 select 被哪个 channel 唤醒就走哪个分支。真实
+// 调度下这个窗口只有启动 Start 到进入 select 之间的几条指令，循环碰运气复现不了，所以用
+// gatedContext 把它固定下来：取消的用例里旧代码每轮有一半概率漏掉 Stop，100 轮全部漏掉的概率是
+// 2^-100；ctx 仍然有效的对照用例确认同样的交错下不调用 Stop 的契约不变。
+func TestRunServerDecidesByContextStateWhenStartExitsBeforeTheSelect(t *testing.T) {
+	const rounds = 100
+	stopErr := errors.New("stop failed")
+	tests := []struct {
+		name       string
+		canceled   bool // RunServer 求值 Done 时是否取消 ctx，Start 随之返回
+		wantErrs   []error
+		wantEvents []string
+	}{
+		{
+			name:       "canceled before the select",
+			canceled:   true,
+			wantErrs:   []error{context.Canceled, stopErr},
+			wantEvents: []string{"start", "stop"},
+		},
+		{
+			name:       "still valid when Start exits",
+			wantErrs:   []error{errTestStart},
+			wantEvents: []string{"start"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				for round := 1; round <= rounds; round++ {
+					base, cancel := context.WithCancel(t.Context())
+					var onDone func()
+					start := func(context.Context) error { return errTestStart }
+					if tt.canceled {
+						onDone = cancel
+						// Start 直接用底层 ctx 感知取消：经过包装层的 Done 会在 Start 的 goroutine 里再睡一次。
+						start = func(context.Context) error {
+							<-base.Done() // 响应取消后立即返回
+							return base.Err()
+						}
+					}
+					ctx := &gatedContext{Context: base, onDone: onDone, delay: time.Minute}
+					log := &eventLog{}
+					srv := &fakeServer{log: log, start: start, stop: func(context.Context) error { return stopErr }}
+					done := make(chan error, 1)
+					go func() { done <- RunServer(ctx, srv, time.Second) }()
+
+					err := <-done
+					cancel() // 释放本轮的 ctx；已经取消时是幂等重入
+					for _, want := range tt.wantErrs {
+						if !errors.Is(err, want) {
+							t.Fatalf("round %d: RunServer error = %v, want it to contain %v", round, err, want)
+						}
+					}
+					if got := log.list(); !slices.Equal(got, tt.wantEvents) {
+						t.Fatalf("round %d: events = %v, want %v", round, got, tt.wantEvents)
+					}
+				}
+			})
+		})
+	}
+}
+
 // TestRunServerReturnsStartResultWhenStartExitsBeforeCancel 验证 Start 先于取消退出时，
 // 即使 ctx 随后被取消，RunServer 也只返回 Start 的结果且不调用 Stop。
 func TestRunServerReturnsStartResultWhenStartExitsBeforeCancel(t *testing.T) {

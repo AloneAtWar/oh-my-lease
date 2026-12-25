@@ -156,6 +156,10 @@ lease 先进入 `LOST` 再取消任期，实例要等 `Start` 彻底返回才撤
 | `Start` 在 ctx 取消前自行返回 | 原样返回其 error，不调用 `Stop` |
 | ctx 取消 | 用独立于 ctx、上限为 `stopTimeout` 的 context 调用 `Stop`，等 `Start` 返回后返回 `errors.Join(startErr, stopErr)`；`Stop` 在预算到期后才返回非 nil 错误时，`stopErr` 额外包含 `ErrStopTimeout` |
 
+「先发生」以 `RunServer` 观测到 `Start` 退出那一刻的 ctx 状态判定：取消与 `Start` 响应取消后返回
+相邻发生、同时可见时一律按取消处理，`Start` 已经返回也不会跳过 `Stop`（`Server` 契约允许在
+`Start` 已返回之后调用 `Stop`）。
+
 两者都不做错误分类：`context.Canceled` 不会被吞掉或转换，关闭错误也不会被取消掩盖——即使
 运行因取消而结束，`errors.Is(err, closeErr)` 仍然成立，`lease.Server.Stop` 因此会把它报告为
 失败，而不是当作正常关闭。
